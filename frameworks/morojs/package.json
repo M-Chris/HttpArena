@@ -3,7 +3,7 @@
   "private": true,
   "dependencies": {
     "@morojs/engine": "^1.2.7",
-    "@morojs/moro": "^1.9.3",
+    "@morojs/moro": "^1.9.4",
     "ejs": "^3.1.10",
     "pg": "^8.16.3",
     "redis": "^5.0.0"
