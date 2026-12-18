@@ -18,6 +18,7 @@ MoroJS on its native HTTP engine, clustered by the framework itself.
 | `/baseline2` | GET | Sums query parameter values |
 | `/delay/:ms` | GET | Answers `ms` milliseconds later |
 | `/json/:count` | GET | Serializes a slice of the dataset, brotli or gzip when the client accepts one |
+| `/json?k=` | POST | Parses any JSON document, reorders its arrays by `k` and sends it back |
 | `/echo` | POST | Returns the request body back verbatim |
 | `/ws` | WebSocket | Echoes every text and binary frame |
 | `/async-db` | GET | Reads from PostgreSQL through a `pg` pool |
