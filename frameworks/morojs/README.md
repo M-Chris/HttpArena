@@ -6,7 +6,7 @@ MoroJS on its native HTTP engine, clustered by the framework itself.
 
 - **Language:** JavaScript
 - **Runtime:** Node.js 26
-- **Framework:** [MoroJS 1.9](https://github.com/Moro-JS/moro) on `@morojs/engine` 1.2, its own native HTTP engine
+- **Framework:** [MoroJS 1.9](https://github.com/Moro-JS/moro) on `@morojs/engine` 1.3, its own native HTTP engine
 - **Build:** Multi-stage on `node:26.13-trixie-slim`; the engine ships prebuilt binaries, so no toolchain
 
 ## Endpoints
