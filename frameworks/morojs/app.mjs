@@ -14,7 +14,7 @@ import { constants as zlibConstants } from 'node:zlib';
 import { createApp, middleware, MemoryCacheAdapter, RedisCacheAdapter } from '@morojs/moro';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const FORTUNES_VIEW = join(HERE, 'views', 'fortunes.ejs');
+const FORTUNES_VIEW = join(HERE, 'views', 'fortunes.pug');
 const DATASET_PATH = process.env.DATASET_PATH || '/data/dataset.json';
 const STATIC_ROOT = process.env.STATIC_ROOT || '/data/static';
 // The harness mounts the pair at /certs; the override is for running the
@@ -79,25 +79,24 @@ if (isWorker) {
 // on :8080. The pool is sized from DATABASE_MAX_CONN across the workers, so
 // the cluster as a whole stays inside what Postgres allows; 240 at most
 // leaves the server's own reserve (DATABASE_MAX_CONN is its max_connections,
-// and a cluster sitting exactly on it is refused its last connections).
+// and a cluster sitting exactly on it is refused its last connections). It
+// takes a quarter of them: the driver sends queries down a connection without
+// waiting for the answer to the one before, so a few connections carry the
+// load, and Postgres has fewer processes to switch between.
 //
 // The driver and the template engine are loaded where there is a database
 // to use them on: without DATABASE_URL no route reaches either, and a worker
 // does not carry them.
-let pool = null;
-// The fortunes template, compiled once per worker: EJS escapes every
+let sql = null;
+// The fortunes template, compiled once per worker: Pug escapes every
 // interpolated value, so the row carrying a <script> tag renders as text.
 let renderFortunes = null;
 if (isWorker && process.env.DATABASE_URL) {
-    const { default: pg } = await import('pg');
-    const { default: ejs } = await import('ejs');
+    const { default: postgres } = await import('postgres');
+    const { default: pug } = await import('pug');
     const maxConn = Math.min(parseInt(process.env.DATABASE_MAX_CONN, 10) || 256, 240);
-    pool = new pg.Pool({
-        connectionString: process.env.DATABASE_URL,
-        max: Math.max(1, Math.floor(maxConn / workers)),
-    });
-    pool.on('error', () => {});
-    renderFortunes = ejs.compile(readFileSync(FORTUNES_VIEW, 'utf8'), { filename: FORTUNES_VIEW });
+    sql = postgres(process.env.DATABASE_URL, { max: Math.max(1, Math.ceil(maxConn / 4 / workers)) });
+    renderFortunes = pug.compile(readFileSync(FORTUNES_VIEW, 'utf8'), { filename: FORTUNES_VIEW });
 }
 
 // The production-stack cache-aside goes through the framework's own cache
@@ -123,8 +122,6 @@ function sumQuery(query) {
 }
 
 const EMPTY = { items: [], count: 0 };
-const ITEM_COLUMNS = 'id, name, category, price, quantity, active, tags, rating_score, rating_count';
-const ASYNC_DB_SQL = `SELECT ${ITEM_COLUMNS} FROM items WHERE price BETWEEN $1 AND $2 LIMIT $3`;
 const itemShape = r => ({
     id: r.id, name: r.name, category: r.category,
     price: r.price, quantity: r.quantity, active: r.active,
@@ -239,15 +236,12 @@ function defineRoutes(app, role) {
     // json-comp: the framework's compression middleware on this route alone,
     // so no other endpoint pays for the encoder. On the native engine the
     // middleware does not wrap the response: it hands its settings to the
-    // engine's own reply path, which negotiates off Accept-Encoding, sends
-    // the body as is when no encoding is accepted, and otherwise compresses
-    // with one kept encoder per setting per worker, reset between bodies.
-    // brotli at quality 3 is preferred: the profile prices bytes squared
-    // against rate, and measured on the board gzip at level 3 ran 7% more
-    // requests than brotli 3 but sent 10% more bytes per reply, which the
-    // square turns into a 9% lower score. gzip at level 3 stays available
-    // for a client that accepts nothing else. The TLS listener (json-tls) is
-    // never asked for an encoding, so its route carries no middleware and
+    // reply path, which negotiates off Accept-Encoding and sends the body as
+    // it is when no encoding is accepted. The two levels are what the
+    // framework's guide recommends for replies built per request: up to them
+    // the engine compresses the reply itself. Brotli is preferred, a little
+    // smaller than gzip there and hardly dearer. The TLS listener (json-tls)
+    // is never asked for an encoding, so its route carries no middleware and
     // stays on the router's fast path.
     const json = (req, res) => {
         res.json(jsonItems(req));
@@ -346,13 +340,13 @@ function defineRoutes(app, role) {
         res.send('ok');
     });
 
-    // The driver hands the rows to its callback and the callback answers:
-    // the request is one prepared-statement round trip and nothing else. An
+    // The query's own promise answers the request: one prepared statement, one
+    // round trip and nothing else. An
     // async handler awaiting the same query added three promise hops per
     // request (the handler's, the router's, the server's), which is what
     // the delay route gave up for a fifth more throughput.
     app.get('/async-db').handler((req, res) => {
-        if (!pool) {
+        if (!sql) {
             res.json(EMPTY);
             return;
         }
@@ -361,45 +355,46 @@ function defineRoutes(app, role) {
         let limit = parseInt(req.query.limit, 10) || 50;
         if (limit < 1) limit = 1;
         if (limit > 50) limit = 50;
-        pool.query({ name: 'async-db', text: ASYNC_DB_SQL, values: [min, max, limit] }, (err, result) => {
-            if (err) {
-                res.json(EMPTY);
-                return;
-            }
-            const rows = result.rows;
-            res.json({ items: rows.map(itemShape), count: rows.length });
-        });
+        sql`
+            SELECT id, name, category, price, quantity, active, tags, rating_score, rating_count
+            FROM items WHERE price BETWEEN ${min} AND ${max} LIMIT ${limit}
+        `.then(
+            rows => {
+                const items = [];
+                for (const row of rows) items.push(itemShape(row));
+                res.json({ items, count: items.length });
+            },
+            () => res.json(EMPTY)
+        );
     });
 
     // fortunes: Moro has no view layer of its own, so the page goes through
-    // EJS directly, a real template engine with the template file compiled
-    // once per worker and rendered per request, <%= %> escaping the row that
-    // carries a <script> tag. Same callback shape as /async-db.
+    // Pug directly, the template file compiled once per worker and rendered
+    // per request, `td= value` escaping the row that carries a <script> tag.
+    // Same shape as /async-db.
     app.get('/fortunes').handler((req, res) => {
-        if (!pool) {
+        if (!sql) {
             res.status(500).send('DB not available');
             return;
         }
-        pool.query({ name: 'fortunes', text: 'SELECT id, message FROM fortune' }, (err, result) => {
-            if (err) {
-                res.status(500).send('query failed');
-                return;
-            }
-            const rows = result.rows;
-            rows.push({ id: 0, message: RUNTIME_FORTUNE });
-            // Ordinal, not locale aware: the seed carries em-dashes and collation
-            // rules would order them in a way the profile does not ask for.
-            rows.sort((a, b) => (a.message < b.message ? -1 : a.message > b.message ? 1 : 0));
-            let html;
-            try {
-                html = renderFortunes({ fortunes: rows });
-            } catch {
-                res.status(500).send('render failed');
-                return;
-            }
-            res.setHeader('Content-Type', 'text/html; charset=utf-8');
-            res.send(html);
-        });
+        sql`SELECT id, message FROM fortune`.then(
+            result => {
+                const rows = [...result, { id: 0, message: RUNTIME_FORTUNE }];
+                // Ordinal, not locale aware: the seed carries em-dashes and collation
+                // rules would order them in a way the profile does not ask for.
+                rows.sort((a, b) => (a.message < b.message ? -1 : a.message > b.message ? 1 : 0));
+                let html;
+                try {
+                    html = renderFortunes({ fortunes: rows });
+                } catch {
+                    res.status(500).send('render failed');
+                    return;
+                }
+                res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                res.send(html);
+            },
+            () => res.status(500).send('query failed')
+        );
     });
 
     // production-stack: the edge serves /static/* itself and sends /api/* past
@@ -415,7 +410,7 @@ function defineRoutes(app, role) {
     // Cache-aside read: the cache first, Postgres on a miss, and the row goes
     // into the cache for a second at most.
     app.get('/api/items/:id').handler(async (req, res) => {
-        if (!pool) {
+        if (!sql) {
             dbError(res, 'DB not available');
             return;
         }
@@ -431,11 +426,10 @@ function defineRoutes(app, role) {
                 res.json(cached);
                 return;
             }
-            const { rows } = await pool.query({
-                name: 'item-read',
-                text: `SELECT ${ITEM_COLUMNS} FROM items WHERE id = $1 LIMIT 1`,
-                values: [id],
-            });
+            const rows = await sql`
+                SELECT id, name, category, price, quantity, active, tags, rating_score, rating_count
+                FROM items WHERE id = ${id} LIMIT 1
+            `;
             if (rows.length === 0) {
                 res.sendStatus(404);
                 return;
@@ -453,7 +447,7 @@ function defineRoutes(app, role) {
     // entry goes after the row is written, so the next read misses and
     // repopulates from Postgres. 204 and no body.
     app.post('/api/items/:id').handler(async (req, res) => {
-        if (!pool) {
+        if (!sql) {
             dbError(res, 'DB not available');
             return;
         }
@@ -464,12 +458,11 @@ function defineRoutes(app, role) {
         }
         const body = req.body && typeof req.body === 'object' ? req.body : {};
         try {
-            const { rowCount } = await pool.query({
-                name: 'item-update',
-                text: 'UPDATE items SET name = $1, price = $2, quantity = $3 WHERE id = $4',
-                values: [body.name ?? 'Updated', body.price ?? 0, body.quantity ?? 0, id],
-            });
-            if (rowCount === 0) {
+            const { count } = await sql`
+                UPDATE items SET name = ${body.name ?? 'Updated'}, price = ${body.price ?? 0},
+                    quantity = ${body.quantity ?? 0} WHERE id = ${id}
+            `;
+            if (count === 0) {
                 res.sendStatus(404);
                 return;
             }
@@ -481,7 +474,7 @@ function defineRoutes(app, role) {
     });
 
     app.get('/api/me').handler(async (req, res) => {
-        if (!pool) {
+        if (!sql) {
             dbError(res, 'DB not available');
             return;
         }
@@ -497,11 +490,7 @@ function defineRoutes(app, role) {
                 res.json(cached);
                 return;
             }
-            const { rows } = await pool.query({
-                name: 'user-read',
-                text: 'SELECT id, name, email, plan FROM users WHERE id = $1 LIMIT 1',
-                values: [id],
-            });
+            const rows = await sql`SELECT id, name, email, plan FROM users WHERE id = ${id} LIMIT 1`;
             if (rows.length === 0) {
                 res.sendStatus(404);
                 return;
@@ -619,4 +608,7 @@ for (const role of ['tls', 'tlscheck', 'plain', 'h2', 'h2c']) {
     if (LISTENERS[role].certs && !hasPair(LISTENERS[role].certs)) continue;
     apps.push(await listenerApp(role));
 }
+// The pool's connections would keep a worker alive until the framework's
+// shutdown deadline.
+if (sql) apps[0].onClose(() => sql.end({ timeout: 1 }));
 for (const app of apps) app.listen();
