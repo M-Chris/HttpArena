@@ -6,7 +6,7 @@
 
 import cluster from 'node:cluster';
 import { existsSync, readFileSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, networkInterfaces } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainThread } from 'node:worker_threads';
@@ -30,14 +30,17 @@ const CERTS_DIR = process.env.CERTS_DIR || '/certs';
 // change. The two HTTP/2 listeners are the native engine's too (`http2:
 // true`, engine 1.1.19): 'h2' is TLS with ALPN h2 on :8443 for baseline-h2
 // and static-h2; 'h2c' is cleartext prior-knowledge HTTP/2 on :8082 for
-// baseline-h2c and json-h2c. HTTP/1.1 is served beside HTTP/2 on both ports.
+// baseline-h2c and json-h2c. HTTP/1.1 is served beside HTTP/2 on both ports,
+// and HTTP/3 beside the TLS one, on :8443/udp, for baseline-h3 and static-h3
+// (`http3: true`, engine 1.4.0, with its defaults).
 const LISTENERS = {
     plain: { port: 8080 },
     tls: { port: 8081, certs: CERTS_DIR },
     tlscheck: { port: 9000, certs: '/certs-tls', watch: true },
-    h2: { port: 8443, certs: CERTS_DIR, http2: true },
+    h2: { port: 8443, certs: CERTS_DIR, http2: true, http3: true },
     h2c: { port: 8082, http2: true },
 };
+const HAS_IPV6 = Object.values(networkInterfaces()).some(list => list.some(a => a.family === 'IPv6'));
 const pairIn = dir => ({ keyFile: join(dir, 'server.key'), certFile: join(dir, 'server.crt') });
 const hasPair = dir => existsSync(pairIn(dir).keyFile) && existsSync(pairIn(dir).certFile);
 
@@ -526,12 +529,18 @@ async function listenerApp(role) {
     if (listener.http2) {
         server.http2 = true;
     }
+    if (listener.http3) {
+        server.http3 = true;
+    }
 
     const app = await createApp({
         server: {
             // Every interface: the harness reaches the container through published
             // ports as well as host networking, and Moro's default host is localhost.
-            host: '0.0.0.0',
+            // The HTTP/3 listener is on IPv6 too: a client of `localhost` tries ::1
+            // first, and where TCP is refused and goes on to 127.0.0.1, a QUIC
+            // client waits for an answer that nobody sends.
+            host: listener.http3 && HAS_IPV6 ? '::' : '0.0.0.0',
             engine: 'moro',
             requestTracking: { enabled: false },
             requestLogging: { enabled: false },

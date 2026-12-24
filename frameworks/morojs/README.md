@@ -6,7 +6,7 @@ MoroJS on its native HTTP engine, clustered by the framework itself.
 
 - **Language:** JavaScript
 - **Runtime:** Node.js 26
-- **Framework:** [MoroJS 1.9](https://github.com/Moro-JS/moro) on `@morojs/engine` 1.3, its own native HTTP engine
+- **Framework:** [MoroJS 1.9](https://github.com/Moro-JS/moro) on `@morojs/engine` 1.4, its own native HTTP engine
 - **Build:** Multi-stage on `node:26.13-trixie-slim`; the engine ships prebuilt binaries, so no toolchain
 
 ## Endpoints
@@ -36,9 +36,11 @@ MoroJS on its native HTTP engine, clustered by the framework itself.
   port through `SO_REUSEPORT`. The count is passed in from the cgroup quota, because `auto` counts
   every host core under `--cpuset-cpus`.
 - One process serves every listener, an app per listener on the same worker threads: `8080`
-  HTTP/1.1, `8081` HTTP/1.1 over TLS, `8443` HTTP/2 over TLS, `8082` cleartext HTTP/2, and `9000`
-  for `tls_check` (`server.ssl.watch: true`). The TLS listeners start only when their certificates
-  are mounted.
+  HTTP/1.1, `8081` HTTP/1.1 over TLS, `8443` HTTP/2 over TLS and HTTP/3 (UDP), `8082` cleartext
+  HTTP/2, and `9000` for `tls_check` (`server.ssl.watch: true`). The TLS listeners start only when
+  their certificates are mounted. HTTP/3 is the framework's (`server.http3: true`), with its
+  defaults, on IPv4 and IPv6: a QUIC client of `localhost` that finds nobody on `::1` does not go
+  on to `127.0.0.1` as a TCP client does.
 - `json-comp` is the framework's `compression()` middleware on the `/json` route alone: brotli at
   quality 3 preferred, gzip at level 3 otherwise.
 - Static files are `staticFiles({ root: '/data/static', precompressed: true, cache: true })`.

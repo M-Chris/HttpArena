@@ -4,9 +4,10 @@
 # framework falls back to building an encoder per reply).
 FROM node:26.13-trixie-slim AS build
 WORKDIR /app
-COPY package.json .
+# Exact versions, and the lockfile for what they bring along.
+COPY package.json package-lock.json ./
 # @morojs/engine ships prebuilt binaries, so no toolchain is needed here
-RUN npm install --omit=dev --no-audit --no-fund
+RUN npm ci --omit=dev --no-audit --no-fund
 
 FROM node:26.13-trixie-slim
 WORKDIR /app
