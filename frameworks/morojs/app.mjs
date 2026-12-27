@@ -15,6 +15,7 @@ import { createApp, middleware, MemoryCacheAdapter, RedisCacheAdapter } from '@m
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FORTUNES_VIEW = join(HERE, 'views', 'fortunes.pug');
+const BENCHMARK_PROTO = join(HERE, 'benchmark.proto');
 const DATASET_PATH = process.env.DATASET_PATH || '/data/dataset.json';
 const STATIC_ROOT = process.env.STATIC_ROOT || '/data/static';
 // The harness mounts the pair at /certs; the override is for running the
@@ -32,12 +33,13 @@ const CERTS_DIR = process.env.CERTS_DIR || '/certs';
 // and static-h2; 'h2c' is cleartext prior-knowledge HTTP/2 on :8082 for
 // baseline-h2c and json-h2c. HTTP/1.1 is served beside HTTP/2 on both ports,
 // and HTTP/3 beside the TLS one, on :8443/udp, for baseline-h3 and static-h3
-// (`http3: true`, engine 1.4.0, with its defaults).
+// (`http3: true`, engine 1.4.0, with its defaults). gRPC is served on 'plain'
+// and 'h2' beside their routes, for unary-grpc and unary-grpc-tls.
 const LISTENERS = {
-    plain: { port: 8080 },
+    plain: { port: 8080, grpc: true },
     tls: { port: 8081, certs: CERTS_DIR },
     tlscheck: { port: 9000, certs: '/certs-tls', watch: true },
-    h2: { port: 8443, certs: CERTS_DIR, http2: true, http3: true },
+    h2: { port: 8443, certs: CERTS_DIR, http2: true, http3: true, grpc: true },
     h2c: { port: 8082, http2: true },
 };
 const HAS_IPV6 = Object.values(networkInterfaces()).some(list => list.some(a => a.family === 'IPv6'));
@@ -567,6 +569,19 @@ async function listenerApp(role) {
             },
             { raw: true }
         );
+    }
+
+    if (listener.grpc) {
+        // The framework's own gRPC (MoroJS 1.9.8), which answers calls on the
+        // listener's port and turns HTTP/2 on for it. Messages are decoded and
+        // encoded by the code @grpc/proto-loader makes from benchmark.proto: the
+        // handler is given an object and gives one.
+        app.grpcInit({ adapter: 'engine' });
+        await app.grpcService(BENCHMARK_PROTO, 'BenchmarkService', {
+            GetSum: (call, callback) => {
+                callback(null, { result: call.request.a + call.request.b });
+            },
+        });
     }
 
     if (role === 'tls' || role === 'h2') {

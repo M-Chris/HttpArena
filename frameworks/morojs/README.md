@@ -24,6 +24,7 @@ MoroJS on its native HTTP engine, clustered by the framework itself.
 | `/async-db` | GET | Reads from PostgreSQL through a `postgres` pool |
 | `/fortunes` | GET | Reads the fortune rows, appends the runtime row, sorts and renders a Pug template |
 | `/static/:filename` | GET | Serves a file through the framework's `staticFiles` middleware |
+| `/benchmark.BenchmarkService/GetSum` | gRPC | Adds the two numbers of its request |
 | `/public/*`, `/api/items/:id`, `/api/me` | GET/POST | The production-stack routes, with a cache-aside on the framework's cache adapters |
 | `/spec`, `/spec/headers` | GET/HEAD/OPTIONS/POST | The compliance routes |
 | `/parse` | POST | The body parsed by its media type (resilience suite) |
@@ -36,11 +37,14 @@ MoroJS on its native HTTP engine, clustered by the framework itself.
   port through `SO_REUSEPORT`. The count is passed in from the cgroup quota, because `auto` counts
   every host core under `--cpuset-cpus`.
 - One process serves every listener, an app per listener on the same worker threads: `8080`
-  HTTP/1.1, `8081` HTTP/1.1 over TLS, `8443` HTTP/2 over TLS and HTTP/3 (UDP), `8082` cleartext
-  HTTP/2, and `9000` for `tls_check` (`server.ssl.watch: true`). The TLS listeners start only when
-  their certificates are mounted. HTTP/3 is the framework's (`server.http3: true`), with its
-  defaults, on IPv4 and IPv6: a QUIC client of `localhost` that finds nobody on `::1` does not go
-  on to `127.0.0.1` as a TCP client does.
+  HTTP/1.1 and cleartext gRPC, `8081` HTTP/1.1 over TLS, `8443` HTTP/2 and gRPC over TLS and
+  HTTP/3 (UDP), `8082` cleartext HTTP/2, and `9000` for `tls_check` (`server.ssl.watch: true`).
+  The TLS listeners start only when their certificates are mounted. HTTP/3 is the framework's
+  (`server.http3: true`), with its defaults, on IPv4 and IPv6: a QUIC client of `localhost` that
+  finds nobody on `::1` does not go on to `127.0.0.1` as a TCP client does.
+- gRPC is the framework's own (`app.grpcInit({ adapter: 'engine' })`), served on the port of the HTTP
+  routes by every worker, with its defaults. `@grpc/proto-loader` makes the message code from
+  `benchmark.proto`; the handler sees plain objects.
 - `json-comp` is the framework's `compression()` middleware on the `/json` route alone, at the
   levels its guide recommends for replies built per request: brotli at quality 3 preferred, gzip at
   level 3 otherwise. At these the engine's own compressor encodes the reply.
