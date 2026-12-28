@@ -593,18 +593,15 @@ async function listenerApp(role) {
         // is served promptly; the uncached handler stats, resolves and reads the
         // file and its sidecars on every request, and every one of those is a
         // threadpool round trip shared by all the worker threads of the process.
-        // Behind a path check so the JSON route on this port does not pay for the
-        // lookup; the check calls next() synchronously, so the route stays on
-        // the server's synchronous dispatch.
+        // Mounted on its path, so the JSON route on this port does not pay for
+        // the lookup.
         const serveStatic = middleware.staticFiles({
             root: STATIC_ROOT,
             prefix: '/static',
             precompressed: true,
             cache: true,
         });
-        await app.use((req, res, next) =>
-            req.path.startsWith('/static/') ? serveStatic(req, res, next) : next()
-        );
+        await app.use('/static', serveStatic);
     }
     return app;
 }

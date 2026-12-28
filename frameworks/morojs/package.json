@@ -3,8 +3,8 @@
   "private": true,
   "dependencies": {
     "@grpc/proto-loader": "0.8.1",
-    "@morojs/engine": "1.4.3",
-    "@morojs/moro": "1.9.9",
+    "@morojs/engine": "1.4.4",
+    "@morojs/moro": "1.9.10",
     "postgres": "4.3.0",
     "pug": "3.0.4",
     "redis": "5.12.5"
