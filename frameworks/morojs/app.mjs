@@ -123,7 +123,13 @@ function sumQuery(query) {
     return sum;
 }
 
+// The answer of /async-db when nothing answers at DATABASE_URL, and what an
+// attempt to connect fails with then: the driver's own timeout, or the
+// system's word for it.
 const EMPTY = { items: [], count: 0 };
+const UNREACHABLE = new Set([
+    'CONNECT_TIMEOUT', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT',
+]);
 const itemShape = r => ({
     id: r.id, name: r.name, category: r.category,
     price: r.price, quantity: r.quantity, active: r.active,
@@ -186,12 +192,6 @@ function reorderArrays(value, k) {
 }
 
 function defineRoutes(app, role) {
-    // A literal body in place of a handler is the framework's documented
-    // static route: @morojs/engine answers it without entering JS, the same
-    // way Bun's static routes serve the bun entry's /pipeline. It goes out as
-    // res.send('ok') would, text/plain.
-    app.get('/pipeline').handler('ok');
-
     // The framework hands the body over parsed: text/plain arrives as a
     // string whether it came with a Content-Length or chunked, so POST adds
     // it to the query sum.
@@ -366,7 +366,7 @@ function defineRoutes(app, role) {
                 for (const row of rows) items.push(itemShape(row));
                 res.json({ items, count: items.length });
             },
-            () => res.json(EMPTY)
+            err => (UNREACHABLE.has(err.code) ? res.json(EMPTY) : dbError(res, 'query failed'))
         );
     });
 
@@ -533,7 +533,6 @@ async function listenerApp(role) {
             // client waits for an answer that nobody sends.
             host: listener.http3 && HAS_IPV6 ? '::' : '0.0.0.0',
             engine: 'moro',
-            requestTracking: { enabled: false },
             requestLogging: { enabled: false },
             // The listen backlog. The edges in front of the gateway and
             // production-stack profiles keep an idle pool of 2048 upstream
